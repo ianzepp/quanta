@@ -1,0 +1,15 @@
++++ toml
+locale = "en"
+
++++ faber
+import from "gradus:quant/quantize" let quant
+import from "gradus:quant/quantize_params" let params
+
+main {
+    let tensor<f32, [4096, 256]> weights ← tf32[4096, 256] {}
+    mut tensor<f32, [4096, 4]> scales ← tf32[4096, 4] {}
+    mut tensor<f32, [4096, 4]> biases ← tf32[4096, 4] {}
+    mut tensor<u32, [4096, 32]> packed ← tu32[4096, 32] {}
+    params.quantize_group_affine_params(weights, mut scales, mut biases, 4, 64, 1)
+    quant.quantize_group_affine_pack_u32(weights, scales, biases, mut packed, 4, 64)
+}

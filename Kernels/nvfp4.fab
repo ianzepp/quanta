@@ -1,0 +1,16 @@
++++ toml
+locale = "en"
+
++++ faber
+import from "gradus:quant/quantize" let quant
+import from "gradus:quant/quantize_params" let params
+
+# Specialize the strip geometry. The host supplies a per-tensor scale at dispatch.
+main {
+    let tensor<f32, [4096, 256]> weights ← tf32[4096, 256] {}
+    mut tensor<u32, [4096, 4]> scales ← tu32[4096, 4] {}
+    mut tensor<u32, [4096, 32]> packed ← tu32[4096, 32] {}
+    let f32 gs ← quant.nvfp4_global_scale_for_absmax(weights[[0, 0]])
+    params.quantize_nvfp4_scales_u32(weights, mut scales, gs, 16)
+    quant.quantize_nvfp4_pack_u32_s32(weights, scales, mut packed, gs, 16)
+}

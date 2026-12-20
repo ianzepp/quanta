@@ -1,0 +1,14 @@
++++ toml
+locale = "en"
+
++++ faber
+import from "gradus:quant/quantize" let quant
+import from "gradus:quant/quantize_params" let params
+
+main {
+    let tensor<f32, [4096, 256]> weights ← tf32[4096, 256] {}
+    mut tensor<u32, [4096, 2]> scales ← tu32[4096, 2] {}
+    mut tensor<u32, [4096, 32]> packed ← tu32[4096, 32] {}
+    params.quantize_mxfp4_scales_u32(weights, mut scales, 32)
+    quant.quantize_mxfp4_pack_u32_s32(weights, scales, mut packed, 32)
+}
