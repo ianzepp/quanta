@@ -90,7 +90,7 @@ import UniformTypeIdentifiers
       do {
         try await Task.sleep(for: .milliseconds(70))
         let task = Task.detached(priority: .userInitiated) {
-          try Engine(plan.recipe).preview(plan.model, job.tensor)
+          try Engine(plan.recipe, batchSize: 1).preview(plan.model, job.tensor)
         }
         let data = try await withTaskCancellationHandler {
           try await task.value

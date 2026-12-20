@@ -72,7 +72,7 @@ def arguments():
                 "--chunk-budget",
                 type=int,
                 default=48,
-                help="Maximum million-element strips per Faber process (0 disables isolation)",
+                help="Maximum million-element strips per Faber arena (0 disables isolation)",
             )
             p.add_argument(
                 "--library-home",
@@ -200,6 +200,7 @@ def stage_input(file, tmp, index, benchmark):
 
 
 def convert(a, tmp):
+    start = time.monotonic()
     home = a.library_home.resolve()
     driver = home / "gradus/exempla/quantize-safetensors/src/main.fab"
     if not driver.is_file():
@@ -252,7 +253,20 @@ def convert(a, tmp):
         for fmt in a.format:
             command += ["--format", fmt]
         subprocess.run(command, check=True)
-    finalize_batch(a, sources)
+    totals = finalize_batch(a, sources)
+    elapsed = time.monotonic() - start
+    seconds = sum(job["conversionSeconds"] for job in totals)
+    timing = {
+        "wallSeconds": elapsed,
+        "gradusSeconds": seconds,
+        "device": a.device,
+        "chunkBudget": a.chunk_budget,
+    }
+    (a.output / "timing.json").write_text(json.dumps(timing, indent=2) + "\n")
+    print(
+        f"Conversion batch: {elapsed:.3f} s wall, {seconds:.3f} s inside Gradus",
+        flush=True,
+    )
 
 
 def finalize_batch(a, sources):
@@ -297,6 +311,7 @@ def finalize_batch(a, sources):
     if len(jobs) != len(sources) * len(a.format):
         raise ValueError("Incomplete Gradus batch")
     (a.output / "batch.json").write_text(json.dumps(jobs, indent=2) + "\n")
+    return jobs
 
 
 def post(info, path, body):

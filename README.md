@@ -60,7 +60,7 @@ FABER_BIN=faber-danger-zone METAL_EMITTER=faber-emit-metal python3 Tools/generat
 ./build.sh
 ```
 
-The generator checks each specialization, emits Metal-profile KIR and names the two generated functions by buffer signature. The Swift host supplies KIR scalar and extent records, widens incoming values, processes strips of up to 1,048,576 weights, computes the NVFP4 tensor scale following Gradus, and serializes the results. Only the final strip needs padding. Groups never span row boundaries. The GPU produces both the group parameters and the packed words. No CPU encoder fallback is included.
+The generator checks each specialization, emits Metal-profile KIR and names the two generated functions by buffer signature. The Swift host supplies KIR scalar and extent records, widens and checks eight values at a time, computes the NVFP4 tensor scale following Gradus, and serializes the results. Exports bind up to eight aligned windows of 1,048,576 weights per Metal command buffer. Previews allocate one window. The kernel geometry stays fixed. Only the final strip needs padding. Groups never span row boundaries. The GPU produces both the group parameters and the packed words. No CPU encoder fallback is included.
 
 ## Verification
 

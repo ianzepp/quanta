@@ -1,4 +1,4 @@
-"""Limit the lifetime of Gradus JIT scratch allocations without splitting a quantization group."""
+"""Partition checkpoints for the per-pass Faber arena and reassemble output shards."""
 
 import json
 import math
@@ -79,76 +79,92 @@ def stage(part, dest):
                     length -= len(data)
 
 
+def assemble(shards, dest):
+    if not shards:
+        raise ValueError("No output weights")
+    mapping = {}
+    size = 0
+    for j, file in enumerate(shards, 1):
+        name = (
+            "model.safetensors"
+            if len(shards) == 1
+            else f"model-{j:05d}-of-{len(shards):05d}.safetensors"
+        )
+        with file.open("rb") as f:
+            n = int.from_bytes(f.read(8), "little")
+            keys = json.loads(f.read(n))
+        keys.pop("__metadata__", None)
+        if mapping.keys() & keys.keys():
+            raise ValueError("Duplicate output tensor")
+        mapping.update(dict.fromkeys(keys, name))
+        size += file.stat().st_size - 8 - n
+        shutil.move(str(file), dest / name)
+    if len(shards) > 1:
+        index = {"metadata": {"total_size": size}, "weight_map": mapping}
+        (dest / "model.safetensors.index.json").write_text(
+            json.dumps(index, indent=2) + "\n"
+        )
+
+
+def copy_sidecars(source, dest):
+    for file in source.iterdir():
+        if not file.name.startswith("model"):
+            shutil.copyfile(file, dest / file.name)
+
+
 def run_batch(command, sources, formats, output, limit, tmp):
-    """Return false when one ordinary driver call fits the budget."""
+    """One driver invocation, with each source split only when it exceeds the budget."""
     if limit == 0:
         return False
-    tables = [directory(folder) for folder, _ in sources]
-    total = sum(entry[-1] for table in tables for entry in table.values())
-    if total * len(formats) <= limit:
+    partitions = [list(groups(directory(folder), limit)) for folder, _ in sources]
+    if all(len(parts) == 1 for parts in partitions):
         return False
+
+    # A staged input is shared by every target. Ordinals are local to this launch.
+    work = tmp / "passes"
+    work.mkdir()
+    cmd = command.copy()
+    cmd[cmd.index("--output") + 1] = str(work)
+    ranges = []
+    offset = 0
+    for (folder, _), parts in zip(sources, partitions):
+        ranges.append(range(offset, offset + len(parts)))
+        for number, part in enumerate(parts):
+            src = folder
+            if len(parts) > 1:
+                src = work / f"input-{offset}"
+                src.mkdir()
+                stage(part, src / "model.safetensors")
+                if number == 0:
+                    copy_sidecars(folder, src)
+            cmd += ["--model", str(src)]
+            offset += 1
+    for fmt in formats:
+        cmd += ["--format", fmt]
+    print(
+        f"Running {offset * len(formats)} conversion passes in one Faber session",
+        flush=True,
+    )
+    subprocess.run(cmd, check=True)
+
+    elapsed = {}
+    for line in (work / "conversions.tsv").read_text().splitlines():
+        ordinal, fmt, ns = line.split("\t")
+        elapsed[int(ordinal), fmt] = int(ns)
     receipts = []
-    for i, table in enumerate(tables):
-        folder = sources[i][0]
-        parts = list(groups(table, limit))
+    for i, ordinals in enumerate(ranges):
         for fmt in formats:
             dest = output / f"{i}-{fmt}"
+            dest.mkdir()
             shards = []
-            elapsed = 0
-            for number, part in enumerate(parts):
-                print(
-                    f"Model {i} {fmt} · Faber pass {number + 1}/{len(parts)}",
-                    flush=True,
-                )
-                work = tmp / f"pass-{i}-{fmt}-{number}"
-                inputs = work / "input"
-                inputs.mkdir(parents=True)
-                stage(part, inputs / "model.safetensors")
-                if number == 0:
-                    for f in folder.iterdir():
-                        if not f.name.startswith("model"):
-                            shutil.copyfile(f, inputs / f.name)
-                cmd = command.copy()
-                cmd[cmd.index("--output") + 1] = str(work)
-                subprocess.run(
-                    cmd + ["--model", str(inputs), "--format", fmt], check=True
-                )
-                elapsed += int(
-                    (work / "conversions.tsv").read_text().strip().split("\t")[-1]
-                )
-                result = work / f"0-{fmt}"
-                if number == 0:
-                    dest.mkdir()
-                    for f in result.iterdir():
-                        if not f.name.startswith("model"):
-                            shutil.copyfile(f, dest / f.name)
-                for file in sorted(result.glob("model*.safetensors")):
-                    shards.append(file)
-                (inputs / "model.safetensors").unlink()
-            if not shards:
-                raise ValueError("No output weights")
-            mapping = {}
-            size = 0
-            for j, file in enumerate(shards, 1):
-                name = (
-                    "model.safetensors"
-                    if len(shards) == 1
-                    else f"model-{j:05d}-of-{len(shards):05d}.safetensors"
-                )
-                with file.open("rb") as f:
-                    n = int.from_bytes(f.read(8), "little")
-                    keys = json.loads(f.read(n))
-                keys.pop("__metadata__", None)
-                if mapping.keys() & keys.keys():
-                    raise ValueError("Duplicate output tensor")
-                mapping.update(dict.fromkeys(keys, name))
-                size += file.stat().st_size - 8 - n
-                shutil.move(str(file), dest / name)
-            if len(shards) > 1:
-                index = {"metadata": {"total_size": size}, "weight_map": mapping}
-                (dest / "model.safetensors.index.json").write_text(
-                    json.dumps(index, indent=2) + "\n"
-                )
-            receipts.append(f"{i}\t{fmt}\t{elapsed}\n")
+            total = 0
+            for ordinal in ordinals:
+                result = work / f"{ordinal}-{fmt}"
+                if ordinal == ordinals.start:
+                    copy_sidecars(result, dest)
+                shards.extend(sorted(result.glob("model*.safetensors")))
+                total += elapsed[ordinal, fmt]
+            assemble(shards, dest)
+            receipts.append(f"{i}\t{fmt}\t{total}\n")
     (output / "conversions.tsv").write_text("".join(receipts))
     return True

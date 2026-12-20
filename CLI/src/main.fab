@@ -58,6 +58,12 @@ fn arguments(list<string> args) → Batch ⇥ string {
     return batch
 }
 
+# Scope the Gradus driver's list and tensor staging to a single pass.
+# Only file outputs survive a successful call. The JIT and GPU session stay live.
+fn run_pass(converter.CliArgs cli) arena → void ⇥ string {
+    converter.run_convert(cli)
+}
+
 fn convert_batch(Batch batch) → void ⇥ string {
     mut string receipt ← ""
     mut int index ← 0
@@ -67,7 +73,7 @@ fn convert_batch(Batch batch) → void ⇥ string {
             let string dest ← "§/§-§"(batch.output, model_index, fmt)
             let int started ← time.monotonic()
             console.out ⇇ "Converting § → §\n"(source, dest)
-            converter.run_convert(converter.CliArgs { input_dir ← source, output_dir ← dest, format_name ← fmt, group_size ← batch.group_size, scale_dtype ← batch.scale_dtype, quantize_embeddings ← batch.embeddings, quantize_lm_head ← batch.head, max_shard_bytes ← 4096 * 1048576, verify ← batch.verify })
+            run_pass(converter.CliArgs { input_dir ← source, output_dir ← dest, format_name ← fmt, group_size ← batch.group_size, scale_dtype ← batch.scale_dtype, quantize_embeddings ← batch.embeddings, quantize_lm_head ← batch.head, max_shard_bytes ← 4096 * 1048576, verify ← batch.verify })
             let int elapsed ← time.monotonic() - started
             receipt ← "§§\t§\t§\n"(receipt, model_index, fmt, elapsed)
             index ↑

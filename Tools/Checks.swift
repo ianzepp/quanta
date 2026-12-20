@@ -10,6 +10,62 @@ import Foundation
     }
     throw Problem("Accepted invalid case \(text)")
   }
+  // Exercise the final partial window, the second binding of each Metal buffer,
+  // and the NVFP4 maximum in a window after the first one.
+  static func checkBatches(in dir: URL) throws {
+    let count = Engine.capacity * 2 + 128
+    let recipes = [
+      Recipe(), Recipe(precision: 6, groupSize: 32, scaleType: "F16"),
+      Recipe(precision: 8, groupSize: 128, scaleType: "F32"),
+      Recipe(mode: .mxfp4), Recipe(mode: .nvfp4),
+    ]
+    for dtype in ["BF16", "F16", "F32"] {
+      let url = dir.appendingPathComponent("\(dtype).safetensors")
+      let bytes = dtype == "F32" ? 4 : 2
+      let header = Data(
+        """
+        {"pad":{"dtype":"U8","shape":[1],"data_offsets":[0,1]},"x.weight":{"dtype":"\(dtype)","shape":[\(count/128),128],"data_offsets":[1,\(1+count*bytes)]}}
+        """.utf8)
+      var length = UInt64(header.count)
+      var data = withUnsafeBytes(of: &length) { Data($0) } + header
+      data.append(7)
+      var values = (0..<count).map { Float(($0 % 127) - 63) / 128 }
+      values[Engine.capacity + 31] = -12
+      if bytes == 4 {
+        values.withUnsafeBytes { data.append(contentsOf: $0) }
+      } else {
+        let halves = values.map {
+          dtype == "BF16" ? UInt16($0.bitPattern >> 16) : Float16($0).bitPattern
+        }
+        halves.withUnsafeBytes { data.append(contentsOf: $0) }
+      }
+      try data.write(to: url)
+      let model = try Model(url)
+      for recipe in recipes {
+        let plan = try Plan(model, recipe)
+        var reference: Data?
+        for size in [1, 2] {
+          let dest = dir.appendingPathComponent("\(dtype)-\(recipe.key)-\(size)")
+          try Engine(recipe, batchSize: size).convert(plan, to: dest) { _, _ in }
+          let actual = try Data(contentsOf: dest)
+          if let reference {
+            precondition(actual == reference, "Batch mismatch \(recipe.key) \(dtype)")
+          }
+          reference = actual
+        }
+      }
+      let last = data.count - bytes
+      data[last + bytes - 1] = 0x7f
+      data[last + bytes - 2] = 0xff
+      try data.write(to: url)
+      let bad = try Plan(Model(url), Recipe())
+      try expectRejection("at \(count-1)") {
+        try Engine(bad.recipe, batchSize: 2).convert(bad, to: dir.appendingPathComponent("invalid"))
+        { _, _ in }
+      }
+    }
+  }
+
   static func main() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let fm = FileManager.default
@@ -72,6 +128,8 @@ import Foundation
     let data = try Data(contentsOf: out)
     precondition(data.suffix(3) == Data([1, 2, 3]))
     try expectRejection("already contains packed") { _ = try Plan(result, recipe) }
+    try checkBatches(in: dir)
+    print("15 multi-window comparisons and all three last-lane non-finite rejections passed")
     print(
       "Passed malformed input, collision, non-finite, alignment, overwrite, cancellation, partial strip, copying and packed input checks"
     )

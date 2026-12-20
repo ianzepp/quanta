@@ -33,9 +33,13 @@ An existing checkout also works via `--library-home /path/to/providers` where th
 
 ### Memory and output
 
-Gradus pads each matrix to strips of 1,048,576 elements. Host scratch allocations can accumulate during a JIT run. Quanta defaults to a budget of 48 strips per Faber process. Above this threshold the launcher stages whole tensors in separate passes and writes indexed output shards. The CLI keeps each matrix intact so NVFP4 can use a single tensor scale. Each pass recompiles the JIT program. Reported conversion seconds sum the Gradus calls, excluding process launch, compilation, staging and final indexing. Use shell timing to measure end-to-end latency.
+Gradus pads each matrix to strips of 1,048,576 elements. Host scratch allocations can accumulate during a JIT run. Quanta defaults to a budget of 48 strips per pass. A larger input is partitioned at tensor boundaries, keeping NVFP4’s single scale per matrix. One Faber process handles all model, partition and format combinations. Each pass runs in a child arena so scratch allocations can be released without restarting the compiler or the device session.
 
-`--chunk-budget N` controls this tradeoff. Lower it if host memory is limited. A single matrix must fit the budget, and the budget is a workload estimate rather than a byte limit. Increase it only with sufficient RAM. Zero disables partitioning. Benchmark workers can load the indexed output directly.
+For partitioned inputs, allow space in the temporary directory for the staged input partitions and the converted batch. Partitions are staged once and reused across formats. Set `TMPDIR` to a filesystem with enough capacity. If staging hard links are unavailable, the launcher may also need a copy of the source.
+
+The batch directory includes `timing.json`. Its `wallSeconds` covers setup, staging, compilation, conversion and final indexing. Its `gradusSeconds` sums elapsed time around driver calls, including their host I/O, allocations and device work. These are nested timers. Both exclude inference. Inspect their difference before attributing a slow run to the kernels.
+
+`--chunk-budget N` controls this tradeoff. Lower it if host memory is limited. A single matrix must fit the budget, and the budget is a workload estimate rather than a byte limit. Increase it only with sufficient RAM. Zero disables partitioning within a source. Each model and format still gets its own arena. Benchmark workers can load the indexed output directly.
 
 Use a fresh output directory for each conversion. Quanta keeps the numbered model folders, conversion receipts, batch manifest and JSON reports. The manifest appears only after the whole conversion succeeds. Failed conversions can leave partial files. Use a new directory to retry. Reports contain the prompt, per-trial outputs and times, and median tokens per second. Treat the reports as private if the prompts are private.
 
@@ -70,5 +74,7 @@ python3 Tools/benchmark_fixture.py .build/fixtures
   --model .build/fixtures/test-bf16 --format affine-4bit --output .build/cli-test-run \
   --backend mlx --steps 8 --trials 2 --prompt "Explain why the sky looks blue."
 ```
+
+Run `python3 Tools/test_cli_batches.py` to compare split and unsplit outputs on two generated inputs with two formats. It uses the Faber CPU device and checks the shard index, payloads, job count and timing totals.
 
 Run `python3 Tools/packed_check.py torch-cpu` or `python3 Tools/packed_check.py torch-cuda` in the PyTorch environment to check every affine code and bit alignment against an independent bitstream.

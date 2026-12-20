@@ -1,5 +1,6 @@
 import Foundation
 import Metal
+import simd
 
 struct Sample {
   let original: [Float]
@@ -29,6 +30,9 @@ struct Sample {
 
 final class Engine {
   static let capacity = 4096 * 256
+  // The generated Metal kernels each address at most 4,096 x 256 elements.
+  // Rebind aligned windows to issue several kernel pairs in one command.
+  private let batchCapacity: Int
   let recipe: Recipe
   private let queue: MTLCommandQueue
   private let parameters, pack: MTLComputePipelineState
@@ -37,7 +41,9 @@ final class Engine {
     input.contents().assumingMemoryBound(to: Float.self)
   }
 
-  init(_ r: Recipe) throws {
+  init(_ r: Recipe, batchSize: Int = 8) throws {
+    precondition((1...16).contains(batchSize))
+    batchCapacity = batchSize * Self.capacity
     recipe = r
     guard let gpu = MTLCreateSystemDefaultDevice(), let q = gpu.makeCommandQueue() else {
       throw Problem("A Metal GPU is required.")
@@ -62,10 +68,10 @@ final class Engine {
       }
       return b
     }
-    input = try buffer(Self.capacity * 4)
-    scales = try buffer(Self.capacity / r.group * 4)
+    input = try buffer(batchCapacity * 4)
+    scales = try buffer(batchCapacity / r.group * 4)
     biases = try buffer(scales.length)
-    packed = try buffer(Self.capacity / 8 * r.bits)
+    packed = try buffer(batchCapacity / 8 * r.bits)
     fault = try buffer(32)
   }
 
@@ -74,20 +80,34 @@ final class Engine {
   {
     let width = t.length / t.count
     let data = try f.bytes(base + t.start + offset * width, n * width)
-    let dst = values
-    var peak: Float = 0
-    try data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
-      for i in 0..<n {
-        let x: Float
+    let dst = input.contents()
+    // Every encoded group is a multiple of eight. Comparing the unsigned
+    // magnitudes keeps all NaNs above infinity, including signaling NaNs.
+    precondition(n.isMultiple(of: 8))
+    let bf16 = t.dtype == "BF16"
+    let peak: Float = data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+      var maximum = SIMD8<UInt32>.zero
+      for i in stride(from: 0, to: n, by: 8) {
+        let bits: SIMD8<UInt32>
         if width == 4 {
-          x = raw.loadUnaligned(fromByteOffset: i * 4, as: Float.self)
+          bits = raw.loadUnaligned(fromByteOffset: 4 * i, as: SIMD8<UInt32>.self)
         } else {
-          let u = raw.loadUnaligned(fromByteOffset: i * 2, as: UInt16.self)
-          x = t.dtype == "BF16" ? Float(bitPattern: UInt32(u) << 16) : Float(Float16(bitPattern: u))
+          let half = raw.loadUnaligned(fromByteOffset: 2 * i, as: SIMD8<UInt16>.self)
+          if bf16 {
+            bits = SIMD8<UInt32>(truncatingIfNeeded: half) &<< 16
+          } else {
+            let wide = SIMD8<Float>(unsafeBitCast(half, to: SIMD8<Float16>.self))
+            bits = unsafeBitCast(wide, to: SIMD8<UInt32>.self)
+          }
         }
-        guard x.isFinite else { throw Problem("Non-finite value in \(t.name) at \(offset+i).") }
-        dst[i] = x
-        peak = max(peak, abs(x))
+        maximum = simd_max(maximum, bits & 0x7fff_ffff)
+        dst.storeBytes(of: bits, toByteOffset: i * 4, as: SIMD8<UInt32>.self)
+      }
+      return Float(bitPattern: maximum.max())
+    }
+    if !peak.isFinite {
+      for i in 0..<n where !values[i].isFinite {
+        throw Problem("Non-finite value in \(t.name) at \(offset+i).")
       }
     }
     return peak
@@ -99,40 +119,53 @@ final class Engine {
     else { throw Problem("Cannot start Metal command.") }
     memset(fault.contents(), 0, fault.length)
     let r = recipe
-    let rows = (n + 255) / 256
     let bits = r.bits
     let group = r.group
-    let columns = bits * 8
-    let groups = 256 / group
-    memset(input.contents() + n * 4, 0, (rows * 256 - n) * 4)
-    func run(
-      _ pipeline: MTLComputePipelineState, _ buffers: [MTLBuffer], _ stage: [UInt32], _ width: Int
-    ) {
-      enc.setComputePipelineState(pipeline)
-      for (i, b) in buffers.enumerated() { enc.setBuffer(b, offset: 0, index: i) }
-      stage.withUnsafeBytes {
-        enc.setBytes($0.baseAddress!, length: $0.count, index: buffers.count)
+    for start in stride(from: 0, to: n, by: Self.capacity) {
+      let end = min(start + Self.capacity, n)
+      let rows = (end - start + 255) / 256
+      let columns = bits * 8
+      let groups = 256 / group
+      memset(input.contents() + end * 4, 0, (rows * 256 - (end - start)) * 4)
+      func run(
+        _ pipeline: MTLComputePipelineState, _ buffers: [MTLBuffer], _ stage: [UInt32], _ width: Int
+      ) {
+        enc.setComputePipelineState(pipeline)
+        for (i, b) in buffers.enumerated() {
+          let offset: Int
+          if b === input {
+            offset = start * 4
+          } else if b === packed {
+            offset = start / 8 * bits
+          } else {
+            offset = start / group * (r.affine ? 4 : 1)
+          }
+          enc.setBuffer(b, offset: offset, index: i)
+        }
+        stage.withUnsafeBytes {
+          enc.setBytes($0.baseAddress!, length: $0.count, index: buffers.count)
+        }
+        enc.setBuffer(fault, offset: 0, index: buffers.count + 1)
+        enc.dispatchThreadgroups(
+          MTLSize(width: (rows * width + 127) / 128, height: 1, depth: 1),
+          threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
       }
-      enc.setBuffer(fault, offset: 0, index: buffers.count + 1)
-      enc.dispatchThreadgroups(
-        MTLSize(width: (rows * width + 127) / 128, height: 1, depth: 1),
-        threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
-    }
-    if r.affine {
-      run(
-        parameters, [input, scales, biases],
-        [bits, group, r.scaleMode, rows, 256, rows, groups, groups].map(UInt32.init), groups)
-      run(
-        pack, [input, scales, biases, packed],
-        [bits, group, rows, 256, groups, groups, rows, columns].map(UInt32.init), columns)
-    } else {
-      let prefix = r.mode == .nvfp4 ? [global.bitPattern, UInt32(group)] : [UInt32(group)]
-      run(
-        parameters, [input, scales], prefix + [rows, 256, rows, groups / 4].map(UInt32.init),
-        groups / 4)
-      run(
-        pack, [input, scales, packed],
-        prefix + [rows, 256, groups / 4, rows, columns].map(UInt32.init), columns)
+      if r.affine {
+        run(
+          parameters, [input, scales, biases],
+          [bits, group, r.scaleMode, rows, 256, rows, groups, groups].map(UInt32.init), groups)
+        run(
+          pack, [input, scales, biases, packed],
+          [bits, group, rows, 256, groups, groups, rows, columns].map(UInt32.init), columns)
+      } else {
+        let prefix = r.mode == .nvfp4 ? [global.bitPattern, UInt32(group)] : [UInt32(group)]
+        run(
+          parameters, [input, scales], prefix + [rows, 256, rows, groups / 4].map(UInt32.init),
+          groups / 4)
+        run(
+          pack, [input, scales, packed],
+          prefix + [rows, 256, groups / 4, rows, columns].map(UInt32.init), columns)
+      }
     }
     enc.endEncoding()
     command.commit()
@@ -146,9 +179,9 @@ final class Engine {
   private func globalScale(_ f: FileHandle, _ base: Int, _ t: Tensor) throws -> Float {
     guard recipe.mode == .nvfp4 else { return 1 }
     var peak: Float = 0
-    for offset in stride(from: 0, to: t.count, by: Self.capacity) {
+    for offset in stride(from: 0, to: t.count, by: batchCapacity) {
       try Task.checkCancellation()
-      peak = max(peak, try load(f, base, t, offset, min(t.count - offset, Self.capacity)))
+      peak = max(peak, try load(f, base, t, offset, min(t.count - offset, batchCapacity)))
     }
     // gradus:quant/quantize.nvfp4_global_scale_for_absmax
     return peak == 0 ? 1 : max(1e-30, peak / 1536)
@@ -245,10 +278,10 @@ final class Engine {
       }
       var gs = try globalScale(f, base, t)
       if recipe.mode == .nvfp4 { try write(2, 0, withUnsafeBytes(of: &gs) { Data($0) }) }
-      for pos in stride(from: 0, to: t.count, by: Self.capacity) {
+      for pos in stride(from: 0, to: t.count, by: batchCapacity) {
         try Task.checkCancellation()
         try autoreleasepool {
-          let n = min(Self.capacity, t.count - pos)
+          let n = min(batchCapacity, t.count - pos)
           _ = try load(f, base, t, pos, n)
           try dispatch(n, gs)
           try write(
