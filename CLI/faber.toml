@@ -1,0 +1,12 @@
+[package]
+name = "quanta"
+version = "0.2.0"
+
+[build]
+kind = "bin"
+
+[paths]
+entry = "main.fab"
+
+[locale]
+locale = "en"

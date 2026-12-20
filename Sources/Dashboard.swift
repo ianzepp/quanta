@@ -40,6 +40,7 @@ struct Choice<T: Hashable>: View {
 
 struct Dashboard: View {
   @EnvironmentObject var state: Workspace
+  @EnvironmentObject var lab: BenchmarkState
   @State private var dropping = false
   @State private var onlyEligible = false
   @State private var chart = "Distribution"
@@ -50,27 +51,35 @@ struct Dashboard: View {
         Image(systemName: "chart.bar.xaxis").font(.title3.bold()).foregroundStyle(mint)
         Text("Quanta").font(.system(size: 17, weight: .bold))
         Divider().frame(height: 18)
-        Text("Weight quantization").foregroundStyle(dim)
+        Choice(values: [false, true], selection: $state.benchmark) { $0 ? "Benchmark" : "Quantize" }
+          .frame(width: 220).disabled(state.busy || state.loading || lab.locked)
         Spacer()
-        if state.loading { ProgressView().controlSize(.small) }
-        Button {
-          state.choose()
-        } label: {
-          Label("Open file…", systemImage: "folder")
-        }.disabled(state.busy)
-        Menu {
-          Button("Open synthetic sample") { state.demo() }
-          if let url = state.plan?.model.url {
-            Button("Show source in Finder") {
-              NSWorkspace.shared.activateFileViewerSelecting([url])
+        if state.benchmark {
+          if lab.running || lab.reading { ProgressView().controlSize(.small) }
+          Text("Inference testing").foregroundStyle(dim)
+        } else {
+          if state.loading { ProgressView().controlSize(.small) }
+          Button {
+            state.choose()
+          } label: {
+            Label("Open file…", systemImage: "folder")
+          }.disabled(state.busy)
+          Menu {
+            Button("Open synthetic sample") { state.demo() }
+            if let url = state.plan?.model.url {
+              Button("Show source in Finder") {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+              }
             }
-          }
-        } label: {
-          Image(systemName: "ellipsis.circle")
-        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().disabled(state.busy)
+          } label: {
+            Image(systemName: "ellipsis.circle")
+          }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().disabled(state.busy)
+        }
       }.padding(.leading, 84).padding(.trailing, 20).frame(height: 56).background(panel)
       rule.frame(height: 1)
-      if let p = state.plan {
+      if state.benchmark {
+        BenchPane()
+      } else if let p = state.plan {
         HStack(spacing: 0) {
           sidebar(p).frame(width: 282).background(panel)
           rule.frame(width: 1)
@@ -114,7 +123,12 @@ struct Dashboard: View {
     .tint(mint)
     .dropDestination(for: URL.self) { urls, _ in
       guard !state.busy, let url = urls.first else { return false }
-      state.open(url)
+      if state.benchmark {
+        guard !lab.locked else { return false }
+        lab.add(urls)
+      } else {
+        state.open(url)
+      }
       return true
     } isTargeted: {
       dropping = $0

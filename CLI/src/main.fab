@@ -1,0 +1,94 @@
++++ toml
+locale = "en"
+
++++ faber
+import from "./converter"
+import from "gradus:quant/quantize" let quant
+import from "norma:console"
+import from "norma:fs"
+import from "norma:process"
+import from "norma:time"
+
+class Batch {
+    mut list<string> models
+    mut list<string> formats
+    mut string output
+    mut int group_size
+    mut string scale_dtype
+    mut bool embeddings
+    mut bool head
+    mut bool verify
+}
+
+fn arguments(list<string> args) → Batch ⇥ string {
+    mut Batch batch ← Batch { models ← empty, formats ← empty, output ← "", group_size ← 64, scale_dtype ← "BF16", embeddings ← true, head ← false, verify ← false }
+    mut int i ← 0
+    for ∞ while i ≺ args.length() {
+        let string flag ← args[i]
+        i ↑
+        if flag ≡ "--verify" then batch.verify ← true
+        elif flag ≡ "--keep-embeddings" then batch.embeddings ← false
+        elif flag ≡ "--quantize-head" then batch.head ← true
+        else {
+            require i ≺ args.length() throw "Missing value for §"(flag)
+            let string arg ← args[i]
+            i ↑
+            if flag ≡ "--model" then batch.models.append(arg)
+            elif flag ≡ "--format" then batch.formats.append(arg)
+            elif flag ≡ "--output" then batch.output ← arg
+            elif flag ≡ "--group-size" then batch.group_size ↤ arg ⊥ 0
+            elif flag ≡ "--scale-dtype" then batch.scale_dtype ← arg
+            else {
+                throw "Unknown option §"(flag)
+            }
+        }
+    }
+    require batch.models.length() ≻ 0 and batch.formats.length() ≻ 0 and batch.output ≢ "" throw "Supply --model, --format and --output"
+    require batch.group_size ≡ 32 or batch.group_size ≡ 64 or batch.group_size ≡ 128 throw "Group size must be 32, 64 or 128"
+    require batch.scale_dtype ≡ "BF16" or batch.scale_dtype ≡ "F16" or batch.scale_dtype ≡ "F32" throw "Invalid scale dtype"
+    for from batch.formats let fmt {
+        do {
+            let quant.QuantTarget target ← quant.target_from_name(fmt, batch.group_size, batch.scale_dtype)
+            console.out ⇇ "Target § · § bits/weight\n"(quant.target_name(target), quant.effective_bpw_for_target(target))
+        }
+        catch err {
+            throw err.message
+        }
+    }
+    return batch
+}
+
+fn convert_batch(Batch batch) → void ⇥ string {
+    mut string receipt ← ""
+    mut int index ← 0
+    for exclusive batch.models.length() let model_index {
+        let string source ← batch.models[model_index]
+        for from batch.formats let fmt {
+            let string dest ← "§/§-§"(batch.output, model_index, fmt)
+            let int started ← time.monotonic()
+            console.out ⇇ "Converting § → §\n"(source, dest)
+            converter.run_convert(converter.CliArgs { input_dir ← source, output_dir ← dest, format_name ← fmt, group_size ← batch.group_size, scale_dtype ← batch.scale_dtype, quantize_embeddings ← batch.embeddings, quantize_lm_head ← batch.head, max_shard_bytes ← 4096 * 1048576, verify ← batch.verify })
+            let int elapsed ← time.monotonic() - started
+            receipt ← "§§\t§\t§\n"(receipt, model_index, fmt, elapsed)
+            index ↑
+        }
+    }
+    do {
+        fs.write_file("§/conversions.tsv"(batch.output), receipt)
+    }
+    catch err {
+        throw "Failed to save conversion timings"
+    }
+    console.out ⇇ "Completed § conversions\n"(index)
+}
+
+main {
+    do {
+        let Batch batch ← arguments(process.argv())
+        convert_batch(batch)
+    }
+    catch err {
+        console.err ⇇ "Quanta: §\n"(err)
+        process.exit_process(1)
+    }
+}

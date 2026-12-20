@@ -247,3 +247,14 @@ struct Plan {
     size = header.count + pos
   }
 }
+
+extension Int {
+  var bytesText: String {
+    if self < 1000 { return "\(self) B" }
+    let i = self >= 1_000_000_000 ? 3 : (self >= 1_000_000 ? 2 : 1)
+    let n = Double(self) / pow(1000, Double(i))
+    return String(
+      format: n >= 100 ? "%.0f %@" : (n >= 10 ? "%.1f %@" : "%.2f %@"), n,
+      ["B", "KB", "MB", "GB"][i])
+  }
+}

@@ -5,6 +5,7 @@ app=dist/Quanta.app
 res="$app/Contents/Resources"
 mkdir -p "$app/Contents/MacOS" "$res" .build
 cp Info.plist "$app/Contents/"
+cp Runtime/{server,mlx_backend}.py "$res/"
 cp Generated/*.metal Generated/GRADUS-LICENSE-MIT.txt "$res/"
 python3 Tools/sample.py "$res/Sample.safetensors"
 xcrun swift Tools/Icon.swift .build/Quanta.iconset

@@ -1,6 +1,6 @@
 # Quanta
 
-Inspect and quantize a SafeTensors checkpoint on an Apple Silicon Mac. Quanta uses SwiftUI for the workspace and runs Faber-compiled Gradus encoders on Metal. All weights stay local.
+Inspect, quantize and benchmark SafeTensors models on an Apple Silicon Mac. The [command line](CLI.md) also supports headless conversion and testing. Quanta uses SwiftUI for the workspace and runs Faber-compiled Gradus encoders on Metal. All weights stay local.
 
 ## Try it
 
@@ -17,6 +17,26 @@ Try **File → Open Sample** to explore the synthetic F16 weights. Open your own
 
 Use **⌘E** to save a new file. Quanta checks the exported directory of tensors, then moves the temporary file into place. It refuses existing names. Cancellation discards the partial output.
 
+## Benchmark a prompt
+
+The Benchmark pane needs a local Python environment with MLX-LM. Use the **MLX environment** control to choose its Python executable, or install one in the default location. Quantize works independently of this environment.
+
+```sh
+runtime="$HOME/Library/Application Support/Quanta/runtime"
+python3 -m venv "$runtime"
+"$runtime/bin/python" -m pip install mlx-lm
+```
+
+1. Open **Benchmark**. Add one or more single-file causal language models with a local `config.json` and tokenizer next to each checkpoint. Choose a folder for `model.safetensors` or select the weights directly. The bundled preview sample has no tokenizer or language model.
+2. Enter a prompt, choose the target formats, group and scale settings, and set decode steps and trial count. Turn off **Chat template** for plain text models. Affine targets share one group and scale choice per batch. The benchmark quantizes eligible embeddings and preserves separate output heads.
+3. Press **⌘R**. All selected conversions finish before the local MLX server starts. The table shows conversion seconds, output size, median prefill and decode tokens per second. Click a row for its answer or error. **Save JSON** includes prompt text, answers and each trial's timings.
+
+The server binds to an ephemeral loopback port, accepts requests from this run and loads one converted model at a time. It uses local tokenizer files and built-in architectures without remote code. Normal completion, cancellation or quitting closes the server and removes the temporary weights. Plan for enough free space to hold the full batch. A conversion error stays on its row and other valid conversions can still run.
+
+Each model gets one untimed warm-up and each trial begins with a new KV cache. Prefill counts prompt tokens through synchronized first-token selection. Decode counts a fixed number of subsequent greedy steps even after EOS so every target does the same amount of work. The displayed answer stops at EOS. Tokenization, model loading, warm-up, HTTP transport and detokenization are excluded. A chat template can change token counts across models. Compare the counts before interpreting throughput.
+
+The [MLX adapter](Runtime/mlx_backend.py) uses packed matrix multiplication and applies the NVFP4 tensor factor before linear projection to avoid overflowing an intermediate F16 result. Tested on SmolLM2-1.7B-Instruct in BF16 and F16. Other architectures depend on MLX-LM support and matching weight names. These measurements describe this backend and workload.
+
 ## Formats
 
 | Encoder | Weight bits | Group sizes | Scales |
@@ -27,7 +47,7 @@ Use **⌘E** to save a new file. Quanta checks the exported directory of tensors
 
 The input must contain floating-point weight matrices. Quanta converts F32, F16 and BF16 tensors named with a `.weight` suffix when they have at least 1,024 elements and their last dimension is divisible by the group size. Normalization weights are copied. Embeddings are enabled by default and output heads are opt-in. Inspect the Action column for the exact plan. Hover over a copied tensor for its reason.
 
-Each converted matrix produces U32 packed weights and sibling scales plus affine biases or an NVFP4 global scale as applicable. Quanta writes `quanta.recipe` and `quanta.scale` into the metadata. The file contains weights only. A consumer needs to understand the Gradus layout and use the matching architecture and quantization settings. The app does not assemble model directories, generate tokenizer or configuration files, merge shards, perform inference or requantize packed checkpoints.
+Each converted matrix produces U32 packed weights and sibling scales plus affine biases or an NVFP4 global scale as applicable. Quanta writes `quanta.recipe` and `quanta.scale` into the metadata. The file contains weights only. A consumer needs to understand the Gradus layout and use the matching architecture and quantization settings. The Quantize pane exports a single file. Use the Benchmark pane with the original model folder for inference. The CLI can also write converted model directories. Start from floating-point weights in both cases.
 
 The size estimate includes headers and copied tensors. Bits per weight describes the encoded groups. The preview decodes the first 65,536 weights or the entire matrix if smaller, and reports RMSE over that sample. The histogram uses a shared symmetric range based on the 99.9th percentile of absolute values, counting outliers in the outer bins. Values view pages through 96 weights at a time. The NVFP4 global scale uses the entire tensor even for preview.
 
@@ -53,3 +73,6 @@ uv run --with numpy --with ml_dtypes --with safetensors ./test.sh
 [Tools/verify.py](Tools/verify.py) opens the exports with Hugging Face SafeTensors, checks copied bytes, names and dimensions, unpacks little-endian codes independently, and measures relative RMS error. It uses every row up to 4,096 rows and the first, middle and last rows of larger matrices. The numerical thresholds are regression checks for the example weights. They do not establish model accuracy or inference compatibility.
 
 [Tools/Checks.swift](Tools/Checks.swift) exercises malformed offsets, output collisions, changed inputs, non-finite weights, incompatible geometry, cancellation, partial strips, overwrite protection and packed input rejection.
+
+
+Run `./bench-test.sh /path/to/mlx/bin/python` to generate two tiny deterministic causal models, convert all five target families and verify phase ordering, token counts and timed responses. Add one or more local weight paths after the interpreter to use real models instead. The synthetic models only test execution.

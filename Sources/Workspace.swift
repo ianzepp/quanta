@@ -1,18 +1,8 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-extension Int {
-  var bytesText: String {
-    if self < 1000 { return "\(self) B" }
-    let i = self >= 1_000_000_000 ? 3 : (self >= 1_000_000 ? 2 : 1)
-    let n = Double(self) / pow(1000, Double(i))
-    return String(
-      format: n >= 100 ? "%.0f %@" : (n >= 10 ? "%.1f %@" : "%.2f %@"), n,
-      ["B", "KB", "MB", "GB"][i])
-  }
-}
-
 @MainActor final class Workspace: ObservableObject {
+  @Published var benchmark = false
   @Published var recipe = Recipe() {
     didSet { if oldValue != recipe, let model = plan?.model { prepare(model) } }
   }
@@ -157,18 +147,35 @@ extension Int {
   func cancel() { worker?.cancel() }
 }
 
+@MainActor final class QuantaDelegate: NSObject, NSApplicationDelegate {
+  weak var benchmark: BenchmarkState?
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    guard let benchmark, benchmark.running else { return .terminateNow }
+    Task {
+      await benchmark.stopForQuit()
+      sender.reply(toApplicationShouldTerminate: true)
+    }
+    return .terminateLater
+  }
+}
+
 @main struct Quanta: App {
+  @NSApplicationDelegateAdaptor(QuantaDelegate.self) var delegate
   @StateObject var state = Workspace()
+  @StateObject var lab = BenchmarkState()
   var body: some Scene {
     Window("Quanta", id: "quanta") {
-      Dashboard().environmentObject(state)
-        .frame(minWidth: 960, minHeight: 712)
+      Dashboard().environmentObject(state).environmentObject(lab)
+        .frame(minWidth: 1040, minHeight: 712)
         .preferredColorScheme(.dark)
         .onAppear {
+          delegate.benchmark = lab
           state.start()
           NSApp.activate(ignoringOtherApps: true)
         }
-        .onOpenURL { state.open($0) }
+        .onOpenURL { if state.benchmark { lab.add([$0]) } else { state.open($0) } }
+        .onChange(of: state.benchmark) { if state.benchmark { lab.seed(state.plan?.model) } }
+        .onDisappear { lab.cancel() }
         .alert(
           "Quanta",
           isPresented: Binding(
@@ -182,10 +189,14 @@ extension Int {
       .windowStyle(.hiddenTitleBar)
       .commands {
         CommandGroup(replacing: .newItem) {
-          Button("Open SafeTensors…") { state.choose() }.keyboardShortcut("o").disabled(state.busy)
-          Button("Open Sample") { state.demo() }.disabled(state.busy)
+          Button(state.benchmark ? "Add Models…" : "Open SafeTensors…") {
+            if state.benchmark { lab.choose() } else { state.choose() }
+          }.keyboardShortcut("o").disabled(state.busy || lab.locked)
+          Button("Open Sample") { state.demo() }.disabled(state.busy || state.benchmark)
+          Button("Run Benchmark") { lab.start() }.keyboardShortcut("r").disabled(
+            !state.benchmark || !lab.canRun)
           Button("Export Quantized Weights…") { state.export() }.keyboardShortcut("e").disabled(
-            state.busy || state.loading || state.plan?.converted ?? 0 == 0)
+            state.benchmark || state.busy || state.loading || state.plan?.converted ?? 0 == 0)
         }
       }
   }

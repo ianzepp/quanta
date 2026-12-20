@@ -1,0 +1,412 @@
+#!/usr/bin/env python3
+"""Portable launcher for the Faber batch driver and local inference server."""
+
+import argparse
+import http.client
+import json
+import os
+from pathlib import Path
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parent
+FORMATS = ("affine-4bit", "affine-6bit", "affine-8bit", "mxfp4", "nvfp4")
+
+
+def arguments():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name, summary in [
+        ("quantize", "Run only the Faber/Gradus conversion batch"),
+        ("benchmark", "Convert the whole batch, then start inference"),
+        ("measure", "Benchmark an existing conversion batch"),
+    ]:
+        p = sub.add_parser(name, help=summary, allow_abbrev=False)
+        p.add_argument(
+            "--output",
+            type=Path,
+            required=True,
+            help="Batch directory (must be new except for measure)",
+        )
+        if name != "measure":
+            p.add_argument(
+                "--model",
+                type=Path,
+                action="append",
+                required=True,
+                help="SafeTensors file or model folder. Repeatable.",
+            )
+            p.add_argument(
+                "--format",
+                choices=FORMATS,
+                action="append",
+                required=True,
+                help="Repeat for additional targets",
+            )
+            p.add_argument("--group-size", choices=[32, 64, 128], type=int, default=64)
+            p.add_argument(
+                "--scale-dtype", choices=["BF16", "F16", "F32"], default="BF16"
+            )
+            p.add_argument("--keep-embeddings", action="store_true")
+            p.add_argument("--quantize-head", action="store_true")
+            p.add_argument(
+                "--verify",
+                action="store_true",
+                help="Request Gradus reconstruction receipts",
+            )
+            p.add_argument(
+                "--device",
+                choices=["cpu", "metal", "cuda", "amd"],
+                default="cpu",
+                help="Faber kernel device",
+            )
+            p.add_argument(
+                "--partitions", type=int, default=1, help="Faber virtual partitions"
+            )
+            p.add_argument("--threads", type=int)
+            p.add_argument(
+                "--library-home",
+                type=Path,
+                default=os.getenv("LIBRARY_HOME", ROOT / ".build/providers"),
+            )
+        if name != "quantize":
+            p.add_argument("--prompt", required=True)
+            p.add_argument(
+                "--steps",
+                type=int,
+                default=64,
+                help="Decode steps after the first token",
+            )
+            p.add_argument("--trials", type=int, default=3)
+            p.add_argument(
+                "--raw", action="store_true", help="Do not apply the chat template"
+            )
+            p.add_argument(
+                "--backend", choices=["mlx", "torch-cpu", "torch-cuda"], required=True
+            )
+            p.add_argument(
+                "--python",
+                default=os.getenv("QUANTA_PYTHON", sys.executable),
+                help="Inference Python executable",
+            )
+            if name == "measure":
+                p.add_argument(
+                    "--workers",
+                    type=int,
+                    default=1,
+                    help="Split completed jobs among independent processes",
+                )
+                p.add_argument(
+                    "--rank", type=int, default=0, help="Zero-based worker index"
+                )
+    args = parser.parse_args()
+    args.output = args.output.absolute()
+    if args.command != "measure":
+        if args.partitions < 1 or (args.threads is not None and args.threads < 1):
+            parser.error("Threads and partitions must be positive.")
+        if len(set(args.format)) != len(args.format):
+            parser.error("Duplicate format")
+        if args.output.exists():
+            parser.error("Choose a new output directory.")
+    if args.command != "quantize":
+        if not args.prompt.strip() or args.steps < 1 or args.trials < 1:
+            parser.error("Supply a prompt and positive trial and step counts.")
+        if not 0 <= getattr(args, "rank", 0) < getattr(args, "workers", 1):
+            parser.error("Invalid worker rank.")
+    return args
+
+
+def header(file):
+    with file.open("rb") as f:
+        n = int.from_bytes(f.read(8), "little")
+        if not 1 < n <= 100_000_000:
+            raise ValueError(f"Invalid header in {file}")
+        return json.loads(f.read(n))
+
+
+def stage_input(file, tmp, index, benchmark):
+    # A file argument denotes just that file, even beside other checkpoints.
+    if file.is_file() and file.suffix == ".safetensors":
+        source = file.parent
+        members = {"model.safetensors": file}
+    elif file.is_dir():
+        source = file
+        members = {p.name: p for p in file.glob("model*.safetensors")}
+        if (file / "model.safetensors.index.json").exists():
+            members["model.safetensors.index.json"] = (
+                file / "model.safetensors.index.json"
+            )
+    else:
+        raise ValueError(f"Unknown model {file}")
+    folder = tmp / f"source-{index}"
+    folder.mkdir()
+    for extra in (
+        "config.json",
+        "tokenizer.json",
+        "tokenizer.model",
+        "tokenizer_config.json",
+        "generation_config.json",
+        "special_tokens_map.json",
+        "merges.txt",
+        "vocab.json",
+        "chat_template.jinja",
+    ):
+        if (source / extra).is_file():
+            members[extra] = source / extra
+    # Gradus reads the stat size of each directory entry. A symlink has
+    # the length of its link text on some Faber hosts.
+    for name, path in members.items():
+        try:
+            os.link(path.resolve(strict=True), folder / name)
+        except OSError:
+            shutil.copyfile(path, folder / name)
+    files = sorted(folder.glob("model*.safetensors"))
+    if not files:
+        raise ValueError(f"No model weights in {folder}")
+    config = folder / "config.json"
+    info = json.loads(config.read_text()) if config.is_file() else {}
+    if info.get("quantization") or info.get("quantization_config"):
+        raise ValueError("Expected unquantized weights")
+    if benchmark and (
+        not info.get("model_type")
+        or not any(
+            (folder / n).is_file() for n in ["tokenizer.json", "tokenizer.model"]
+        )
+    ):
+        raise ValueError(f"{file} needs a local config and tokenizer")
+    dtype = None
+    for wf in files:
+        for k, t in header(wf).items():
+            if k.endswith(".weight") and len(t["shape"]) == 2:
+                if t["dtype"] == "U32":
+                    raise ValueError(f"Already packed: {wf}")
+                if t["dtype"] in ("BF16", "F16", "F32"):
+                    dtype = dtype or t["dtype"]
+    if not dtype:
+        raise ValueError(f"No eligible matrices in {file}")
+    return folder, dtype
+
+
+def convert(a, tmp):
+    home = a.library_home.resolve()
+    driver = home / "gradus/exempla/quantize-safetensors/src/main.fab"
+    if not driver.is_file():
+        raise ValueError(
+            "Missing Gradus source. Set --library-home to the directory containing gradus/ (see README)."
+        )
+    # Import the upstream, package-internal conversion API without a second main.
+    package = tmp / "cli"
+    shutil.copytree(ROOT / "CLI", package)
+    source, marker, _ = driver.read_text().partition("\nmain {")
+    if not marker or "fn run_convert(" not in source:
+        raise ValueError("Incompatible Gradus converter revision")
+    (package / "src/converter.fab").write_text(source)
+    sources = [
+        stage_input(file, tmp, i, a.command == "benchmark")
+        for i, file in enumerate(a.model)
+    ]
+    faber = os.getenv("FABER_BIN") or shutil.which("faber-danger-zone") or "faber"
+    command = [
+        faber,
+        "run",
+        str(package),
+        "--library-home",
+        str(home),
+        "--device",
+        a.device,
+        "--partitions",
+        str(a.partitions),
+    ]
+    if a.threads:
+        command += ["--threads", str(a.threads)]
+    command += [
+        "--",
+        "--output",
+        str(a.output),
+        "--group-size",
+        str(a.group_size),
+        "--scale-dtype",
+        a.scale_dtype,
+    ]
+    for folder, _ in sources:
+        command += ["--model", str(folder)]
+    for fmt in a.format:
+        command += ["--format", fmt]
+    for flag in ["verify", "keep_embeddings", "quantize_head"]:
+        if getattr(a, flag):
+            command.append("--" + flag.replace("_", "-"))
+    a.output.mkdir(parents=True, mode=0o700)
+    subprocess.run(command, check=True)
+    finalize_batch(a, sources)
+
+
+def finalize_batch(a, sources):
+    jobs = []
+    for line in (a.output / "conversions.tsv").read_text().splitlines():
+        index, fmt, elapsed = line.split("\t")
+        folder, dtype = sources[int(index)]
+        name = f"{index}-{fmt}"
+        dst = a.output / name
+        for extra in ["tokenizer.model", "chat_template.jinja"]:
+            if (folder / extra).is_file():
+                shutil.copyfile(folder / extra, dst / extra)
+        files = sorted(dst.glob("model*.safetensors"))
+        if not files or not any(
+            k.endswith(".scales") for wf in files for k in header(wf)
+        ):
+            raise ValueError(f"{name} contains no quantized matrices")
+        mode = "affine" if fmt.startswith("affine") else fmt
+        bits = int(fmt[7]) if mode == "affine" else 4
+        group = {"affine": a.group_size, "mxfp4": 32, "nvfp4": 16}[mode]
+        key = f"affine-{bits}-{group}" if mode == "affine" else mode
+        if mode == "affine" and a.scale_dtype != "BF16":
+            key += "-" + a.scale_dtype.lower()
+        jobs.append(
+            dict(
+                directory=name,
+                source=(
+                    a.model[int(index)].parent.name
+                    if a.model[int(index)].name == "model.safetensors"
+                    else a.model[int(index)].name
+                ),
+                format=fmt,
+                mode=mode,
+                bits=bits,
+                group_size=group,
+                dtype=dtype,
+                key=key,
+                conversionSeconds=int(elapsed) / 1e9,
+                bytes=sum(f.stat().st_size for f in files),
+            )
+        )
+    if len(jobs) != len(sources) * len(a.format):
+        raise ValueError("Incomplete Gradus batch")
+    (a.output / "batch.json").write_text(json.dumps(jobs, indent=2) + "\n")
+
+
+def post(info, path, body):
+    conn = http.client.HTTPConnection("127.0.0.1", info["port"], timeout=600)
+    try:
+        conn.request(
+            "POST",
+            "/" + path,
+            json.dumps(body),
+            {"Authorization": info["auth"], "Content-Type": "application/json"},
+        )
+        reply = conn.getresponse()
+        value = json.loads(reply.read())
+        if reply.status != 200:
+            raise ValueError(value.get("error", "Server rejected request"))
+        return value
+    finally:
+        conn.close()
+
+
+def measure(a, tmp):
+    rank, workers = getattr(a, "rank", 0), getattr(a, "workers", 1)
+    jobs = json.loads((a.output / "batch.json").read_text())[rank::workers]
+    if not jobs:
+        raise ValueError("No jobs for this rank")
+    specs = []
+    for job in jobs:
+        folder = (a.output / job["directory"]).resolve()
+        if folder.parent != a.output.resolve():
+            raise ValueError("Invalid batch directory")
+        files = sorted(folder.glob("model*.safetensors"))
+        if not files:
+            raise ValueError(f"Missing weights in {folder}")
+        specs.append(
+            dict(
+                job,
+                folder=str(folder),
+                weights=str(files[0]),
+                shards=[str(w) for w in files],
+            )
+        )
+    (tmp / "jobs.json").write_text(json.dumps(specs))
+    print(f"Starting local {a.backend} server for {len(jobs)} jobs", flush=True)
+    server = subprocess.Popen(
+        [a.python, "-I", "-B", str(ROOT / "Runtime/server.py"), str(tmp), a.backend],
+        stdin=subprocess.PIPE,
+    )
+    results = []
+    try:
+        start = time.monotonic()
+        while not (tmp / "ready.json").is_file():
+            if server.poll() is not None or time.monotonic() - start > 90:
+                raise ValueError("Inference server failed to start")
+            time.sleep(0.1)
+        info = json.loads((tmp / "ready.json").read_text())
+        for i, job in enumerate(jobs):
+            row = dict(job, trials=[])
+            results.append(row)
+            try:
+                post(
+                    info,
+                    "load",
+                    dict(id=i, prompt=a.prompt, chat=not a.raw, steps=a.steps),
+                )
+                for _ in range(a.trials):
+                    row["trials"].append(post(info, "trial", dict(id=i)))
+                for key, tokens in [
+                    ("prefill", "promptTokens"),
+                    ("decode", "decodeTokens"),
+                ]:
+                    row[key] = statistics.median(
+                        t[tokens] / t[key + "Seconds"] for t in row["trials"]
+                    )
+                print(
+                    f"{job['directory']}  prefill {row['prefill']:.1f} tok/s  decode {row['decode']:.1f} tok/s\n{row['trials'][-1]['text']}",
+                    flush=True,
+                )
+            except (ValueError, OSError, http.client.HTTPException) as e:
+                row["error"] = str(e)
+                print(f"{job['directory']} failed: {e}", file=sys.stderr)
+    finally:
+        server.stdin.close()
+        if server.poll() is None:
+            server.terminate()
+        server.wait()
+    report = a.output / f"benchmark-{a.backend}-{rank}-{time.time_ns()}.json"
+    with report.open("x") as f:
+        json.dump(
+            dict(
+                prompt=a.prompt,
+                chatTemplate=not a.raw,
+                backend=a.backend,
+                decodeSteps=a.steps,
+                repetitions=a.trials,
+                rank=rank,
+                workers=workers,
+                results=results,
+            ),
+            f,
+            indent=2,
+        )
+    print(report)
+    return int(any("error" in row for row in results))
+
+
+def main():
+    a = arguments()
+    with tempfile.TemporaryDirectory(prefix="quanta-") as temp:
+        if a.command != "measure":
+            convert(a, Path(temp))
+        if a.command != "quantize":
+            return measure(a, Path(temp))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except subprocess.CalledProcessError as e:
+        sys.exit(e.returncode)
+    except (OSError, ValueError, KeyError) as e:
+        sys.exit(f"Quanta: {e}")
+    except KeyboardInterrupt:
+        sys.exit(130)

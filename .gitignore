@@ -3,3 +3,7 @@ dist/
 .DS_Store
 *.safetensors
 .ruff_cache/
+__pycache__/
+*.pyc
+.venv/
+runs/
