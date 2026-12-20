@@ -202,7 +202,7 @@ def stage_input(file, tmp, index, benchmark):
 def convert(a, tmp):
     start = time.monotonic()
     home = a.library_home.resolve()
-    driver = home / "gradus/exempla/quantize-safetensors/src/main.fab"
+    driver = home / "gradus/tools/quantize-safetensors/src/main.fab"
     if not driver.is_file():
         raise ValueError(
             "Missing Gradus source. Set --library-home to the directory containing gradus/ (see README)."

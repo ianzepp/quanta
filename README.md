@@ -98,7 +98,7 @@ Use `./quanta benchmark` to convert and time a batch, or `./quanta measure` to t
 
 | Source | Responsibility |
 | --- | --- |
-| [Faber entry points](Kernels) and [generator](Tools/generate.py) | Specialize the [Gradus encoders](https://github.com/faberlang/gradus/tree/bf594a24dfd4a95e11a8181483b7329f7487c5a6/src/quant) and emit Metal through Faber’s kernel intermediate representation |
+| [Faber entry points](Kernels) and [generator](Tools/generate.py) | Specialize the [Gradus encoders](https://github.com/faberlang/gradus/tree/a7bf9cead243fedee1b3a8e8b6ec86b90b73af6a/src/quant) and emit Metal through Faber’s kernel intermediate representation |
 | [Model.swift](Sources/Model.swift) | Validate the SafeTensors header and byte ranges, decide which matrices qualify and plan the output layout |
 | [Engine.swift](Sources/Engine.swift) | Widen and check input values, dispatch the Metal kernels, decode the preview and write packed weights |
 | [Benchmark.swift](Sources/Benchmark.swift) and [server](Runtime/server.py) | Sequence conversion and inference, isolate the server for one run and collect individual measurements |

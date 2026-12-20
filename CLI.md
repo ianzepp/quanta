@@ -4,12 +4,12 @@ The [Faber driver](CLI/src/main.fab) validates the target list, executes every m
 
 ## Setup
 
-Use Python 3.9+ for the launcher, a Faber 1.41 compiler with the requested device backend, and a Gradus checkout containing the quantization example. The launcher stages the Gradus driver without its main block and tests as a sibling module in a temporary Faber package. This keeps the conversion implementation in Gradus. The driver uses its package-internal API, so use the tested revision below.
+Use Python 3.9+ for the launcher, a Faber 1.41 compiler with the requested device backend, and a Gradus checkout containing the quantization tool. The launcher stages the Gradus driver without its main block and tests as a sibling module in a temporary Faber package. This keeps the conversion implementation in Gradus. The driver uses its package-internal API, so use the tested revision below.
 
 ```sh
 mkdir -p .build/providers
 git clone https://github.com/faberlang/gradus.git .build/providers/gradus
-git -C .build/providers/gradus checkout --detach bf594a24dfd4a95e11a8181483b7329f7487c5a6
+git -C .build/providers/gradus checkout --detach a7bf9cead243fedee1b3a8e8b6ec86b90b73af6a
 export FABER_BIN=faber-danger-zone
 ./quanta --help
 ```
