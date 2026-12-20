@@ -4,14 +4,16 @@ Inspect and quantize a SafeTensors checkpoint on an Apple Silicon Mac. Quanta us
 
 ## Try it
 
-Build with Xcode selected, macOS 15 or later, and Python 3.
+Use an Apple Silicon Mac running macOS 15 or later with Xcode selected as the active developer directory and Python 3 installed. The build uses the included Metal sources and creates a locally signed app with a synthetic checkpoint.
 
 ```sh
+git clone https://github.com/ianzepp/quanta.git
+cd quanta
 ./build.sh
 open dist/Quanta.app
 ```
 
-Open a single file with **⌘O** or drag it into the window. The File menu also opens a synthetic F16 sample generated at build time. Select a tensor to compare source and reconstructed values. Hover over either trace for a numeric readout. Switch between formats to see how the output size and sampled reconstruction error change.
+Try **File → Open Sample** to explore the synthetic F16 weights. Open your own SafeTensors file with **⌘O** or drag it into the window. Select a tensor to compare source and reconstructed values. Hover over either trace for a numeric readout. Switch between formats to see how the output size and sampled reconstruction error change.
 
 Use **⌘E** to save a new file. Quanta checks the exported directory of tensors, then moves the temporary file into place. It refuses existing names. Cancellation discards the partial output.
 
