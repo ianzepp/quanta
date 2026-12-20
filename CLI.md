@@ -31,6 +31,12 @@ An existing checkout also works via `--library-home /path/to/providers` where th
 - **benchmark** converts first and then benchmarks all outputs. Use `--raw` for prompts without a chat template. Input model folders need local architecture and tokenizer files.
 - **measure** reruns inference on an existing batch. Supply `--output`, `--backend`, `--prompt` and optional timing or interpreter flags. No Faber build or conversion is needed.
 
+### Memory and output
+
+Gradus pads each matrix to strips of 1,048,576 elements. Host scratch allocations can accumulate during a JIT run. Quanta defaults to a budget of 48 strips per Faber process. Above this threshold the launcher stages whole tensors in separate passes and writes indexed output shards. The CLI keeps each matrix intact so NVFP4 can use a single tensor scale. Each pass recompiles the JIT program. Reported conversion seconds sum the Gradus calls, excluding process launch, compilation, staging and final indexing. Use shell timing to measure end-to-end latency.
+
+`--chunk-budget N` controls this tradeoff. Lower it if host memory is limited. A single matrix must fit the budget, and the budget is a workload estimate rather than a byte limit. Increase it only with sufficient RAM. Zero disables partitioning. Benchmark workers can load the indexed output directly.
+
 Use a fresh output directory for each conversion. Quanta keeps the numbered model folders, conversion receipts, batch manifest and JSON reports. The manifest appears only after the whole conversion succeeds. Failed conversions can leave partial files. Use a new directory to retry. Reports contain the prompt, per-trial outputs and times, and median tokens per second. Treat the reports as private if the prompts are private.
 
 ## Linux and GPU workers
@@ -51,4 +57,18 @@ CUDA_VISIBLE_DEVICES=1 ./quanta measure --backend torch-cuda --output ./runs/gpu
   --workers 2 --rank 1 --prompt "Explain the water cycle."
 ```
 
-Rank assignment uses every Nth entry of the completed batch. These commands distribute independent comparisons. They do not split a single model across GPUs or provision a cluster. CPU conversion and MLX and PyTorch CPU inference were exercised locally on macOS. The Faber driver emitted 86 PTX entries for the SM80 profile. Linux, physical CUDA devices and multi-node execution still need hardware validation. Direct Faber Metal dispatch requires a compatible KIR printer. The desktop uses bundled, pre-generated Metal kernels.
+Rank assignment uses every Nth entry of the completed batch. These commands distribute independent comparisons. They do not split a single model across GPUs or provision a cluster. CPU conversion and both MLX and PyTorch CPU inference were exercised on macOS. The Linux CUDA path was exercised on one RTX 5070 with Faber 1.41, PyTorch 2.11 with CUDA 13 and Transformers 4.57.3. A SmolLM2-135M-Instruct BF16 checkpoint converted to 4-bit affine in five passes, then ran through the PyTorch CUDA backend. Multi-node execution is unverified. Direct Faber Metal dispatch requires a compatible KIR printer. The desktop uses bundled, pre-generated Metal kernels.
+
+
+## Check the CLI
+
+From a source checkout with the Gradus provider installed, generate a small synthetic model using a Python environment with MLX and tokenizers. Then exercise conversion and both loading paths as appropriate for the host.
+
+```sh
+python3 Tools/benchmark_fixture.py .build/fixtures
+./quanta benchmark --device cpu --threads 2 --verify --chunk-budget 8 \
+  --model .build/fixtures/test-bf16 --format affine-4bit --output .build/cli-test-run \
+  --backend mlx --steps 8 --trials 2 --prompt "Explain why the sky looks blue."
+```
+
+Run `python3 Tools/packed_check.py torch-cpu` or `python3 Tools/packed_check.py torch-cuda` in the PyTorch environment to check every affine code and bit alignment against an independent bitstream.

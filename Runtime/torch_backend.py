@@ -68,7 +68,10 @@ class Packed(torch.nn.Module):
         q = words[..., self.word] >> self.shift
         if self.bits == 6:
             upper = words[..., (self.word + 1).clamp_max(words.shape[-1] - 1)]
-            q |= torch.where(self.shift > 26, upper << ((32 - self.shift) % 32), 0)
+            # Signed right shifts replicate bit 31. Keep only the low 2 or 4
+            # available bits before joining the following word.
+            kept = (32 - self.shift).clamp_max(6)
+            q = (q & ((1 << kept) - 1)) | (upper << kept)
         q &= (1 << self.bits) - 1
         values = self.levels[q] if self.biases is None else q.float()
         values = values.unflatten(-1, (-1, self.group)) * self.scales[rows].unsqueeze(

@@ -69,6 +69,12 @@ def arguments():
             )
             p.add_argument("--threads", type=int)
             p.add_argument(
+                "--chunk-budget",
+                type=int,
+                default=48,
+                help="Maximum million-element strips per Faber process (0 disables isolation)",
+            )
+            p.add_argument(
                 "--library-home",
                 type=Path,
                 default=os.getenv("LIBRARY_HOME", ROOT / ".build/providers"),
@@ -106,6 +112,8 @@ def arguments():
     args = parser.parse_args()
     args.output = args.output.absolute()
     if args.command != "measure":
+        if args.chunk_budget < 0:
+            parser.error("Invalid chunk budget")
         if args.partitions < 1 or (args.threads is not None and args.threads < 1):
             parser.error("Threads and partitions must be positive.")
         if len(set(args.format)) != len(args.format):
@@ -232,15 +240,18 @@ def convert(a, tmp):
         "--scale-dtype",
         a.scale_dtype,
     ]
-    for folder, _ in sources:
-        command += ["--model", str(folder)]
-    for fmt in a.format:
-        command += ["--format", fmt]
     for flag in ["verify", "keep_embeddings", "quantize_head"]:
         if getattr(a, flag):
             command.append("--" + flag.replace("_", "-"))
     a.output.mkdir(parents=True, mode=0o700)
-    subprocess.run(command, check=True)
+    from CLI.chunks import run_batch
+
+    if not run_batch(command, sources, a.format, a.output, a.chunk_budget, tmp):
+        for folder, _ in sources:
+            command += ["--model", str(folder)]
+        for fmt in a.format:
+            command += ["--format", fmt]
+        subprocess.run(command, check=True)
     finalize_batch(a, sources)
 
 
