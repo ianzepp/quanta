@@ -23,7 +23,7 @@ struct BenchPane: View {
         Spacer()
         Text(
           lab.running
-            ? "Temporary weights will be removed after the run" : "Gradus → MLX-LM  ·  Local only")
+            ? "Temporary weights will be removed after the run" : "Faber → MLX-LM  ·  Local only")
       }.lineLimit(1).font(.system(size: 11, weight: .medium)).foregroundStyle(dim)
         .padding(.horizontal, 20).frame(height: 34).background(panel)
     }

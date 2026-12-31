@@ -1,4 +1,4 @@
-"""MLX-LM adapter for the Gradus packed layout."""
+"""MLX-LM adapter for the packed weight layout."""
 
 import time
 from quanta_server import inputs, valid_recipe
@@ -10,7 +10,7 @@ from mlx_lm.utils import _get_classes
 
 
 class Packed(nn.Module):
-    """Keep the Gradus words in place. NVFP4 adds an explicit per-matrix factor."""
+    """Keep the packed words in place. NVFP4 adds an explicit per-matrix factor."""
 
     def __init__(self, original, tensors, prefix, options, dtype):
         super().__init__()

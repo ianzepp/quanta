@@ -97,7 +97,7 @@ struct Dashboard: View {
             ProgressView(value: state.progress).frame(width: 145).tint(mint)
             Text(state.progress.formatted(.percent.precision(.fractionLength(0))))
           }
-          Text(state.status.isEmpty ? "Gradus  /  Faber  /  Metal" : state.status).lineLimit(1)
+          Text(state.status.isEmpty ? "Faber  /  Metal" : state.status).lineLimit(1)
             .truncationMode(.middle)
           if let url = state.result {
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }

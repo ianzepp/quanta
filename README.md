@@ -1,6 +1,6 @@
 # Quanta
 
-**Quantize a SafeTensors model and see what changes.** Quanta is a native macOS app for inspecting weights, exporting smaller checkpoints and comparing how quickly each version answers the same prompt. It uses SwiftUI for the workspace and [Faber](https://github.com/faberlang/faber) to compile [Gradus](https://github.com/faberlang/gradus) quantization kernels for Metal. A [headless CLI](CLI.md) also runs on Linux with CUDA.
+**Quantize a SafeTensors model and see what changes.** Quanta is a native macOS app for inspecting weights, exporting smaller checkpoints and comparing how quickly each version answers the same prompt. It uses SwiftUI for the workspace and [Faber](https://github.com/faberlang/faber) to compile quantization kernels for Metal. A [headless CLI](CLI.md) also runs on Linux with CUDA.
 
 ![Quanta comparing BF16 and 4-bit affine weights for a SmolLM2 matrix, with the conversion plan and a 963 MB output estimate](Screenshots/workspace.png)
 
@@ -85,25 +85,25 @@ Each target gets one untimed warm-up. Each trial starts with a fresh key-value (
 
 ## Command line
 
-Use the [CLI guide](CLI.md) for Faber and Gradus setup, indexed checkpoints, Linux and CUDA, and distributing independent comparisons across workers. After setup, this command writes two converted model directories and a batch manifest.
+Use the [CLI guide](CLI.md) for Faber setup, indexed checkpoints, Linux and CUDA, and distributing independent comparisons across workers. After setup, this command writes two converted model directories and a batch manifest.
 
 ```sh
 ./quanta quantize --model ./models/small --device cpu \
   --format affine-4bit --format mxfp4 --output ./runs/comparison
 ```
 
-Use `./quanta benchmark` to convert and time a batch, or `./quanta measure` to try another prompt on saved conversions. The CLI keeps the outputs. Its `timing.json` separates end-to-end wall time from time spent inside Gradus.
+Use `./quanta benchmark` to convert and time a batch, or `./quanta measure` to try another prompt on saved conversions. The CLI keeps the outputs. Its `timing.json` separates end-to-end wall time from time spent in the conversion driver.
 
 ## How it works
 
 | Source | Responsibility |
 | --- | --- |
-| [Faber entry points](Kernels) and [generator](Tools/generate.py) | Specialize the [Gradus encoders](https://github.com/faberlang/gradus/tree/a7bf9cead243fedee1b3a8e8b6ec86b90b73af6a/src/quant) and emit Metal through Faber’s kernel intermediate representation |
+| [Faber entry points](Kernels) and [generator](Tools/generate.py) | Specialize the quantization encoders and emit Metal through Faber’s kernel intermediate representation |
 | [Model.swift](Sources/Model.swift) | Validate the SafeTensors header and byte ranges, decide which matrices qualify and plan the output layout |
 | [Engine.swift](Sources/Engine.swift) | Widen and check input values, dispatch the Metal kernels, decode the preview and write packed weights |
 | [Benchmark.swift](Sources/Benchmark.swift) and [server](Runtime/server.py) | Sequence conversion and inference, isolate the server for one run and collect individual measurements |
 | [MLX adapter](Runtime/mlx_backend.py) and [PyTorch adapter](Runtime/torch_backend.py) | Run packed matrix multiplication on MLX or unpack tiles during PyTorch inference |
-| [Faber CLI driver](CLI/src/main.fab) | Run Gradus conversions in one device session with scoped scratch storage for each pass |
+| [Faber CLI driver](CLI/src/main.fab) | Run conversions in one device session with scoped scratch storage for each pass |
 
 The desktop GPU produces the group parameters and packed words. Swift checks eight input values at a time and batches up to eight windows of 1,048,576 weights per Metal command buffer. Previews allocate one window. Only the final window needs padding. Groups stay within rows. NVFP4 scans the entire matrix for its global scale even in preview.
 
@@ -123,7 +123,7 @@ The [benchmark smoke test](Tools/BenchmarkSmoke.swift) generates two tiny causal
 <details>
 <summary>Regenerate the Metal kernels</summary>
 
-Use Faber 1.41 danger-zone, a compatible Metal KIR printer and the Gradus revision in the [CLI setup](CLI.md#setup). Set `LIBRARY_HOME` to the directory containing the `gradus/` checkout.
+Use Faber 1.41 danger-zone, a compatible Metal KIR printer and the encoder library revision in the [CLI setup](CLI.md#setup). Set `LIBRARY_HOME` to the provider directory that contains the quantization encoder library.
 
 ```sh
 FABER_BIN=faber-danger-zone METAL_EMITTER=faber-emit-metal python3 Tools/generate.py "$LIBRARY_HOME"

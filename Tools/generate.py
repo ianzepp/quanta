@@ -1,4 +1,4 @@
-"""Specialize the Gradus launch sites and emit their Metal libraries."""
+"""Specialize the quantization launch sites and emit their Metal libraries."""
 
 from pathlib import Path
 import os
