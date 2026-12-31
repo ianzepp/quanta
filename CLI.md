@@ -1,15 +1,15 @@
 # Headless Quanta
 
-The [Faber driver](CLI/src/main.fab) validates the target list, executes every model × target pair with Gradus and records per-conversion durations. The [Python launcher](quanta) stages files, invokes Faber, waits for all conversions, and optionally starts the same local inference service as the app. There is no Swift dependency.
+The [Faber driver](CLI/src/main.fab) validates the target list, executes every model × target pair with the quantization encoder library and records per-conversion durations. The [Python launcher](quanta) stages files, invokes Faber, waits for all conversions, and optionally starts the same local inference service as the app. There is no Swift dependency.
 
 ## Setup
 
-Use Python 3.9+ for the launcher, a Faber 1.41 compiler with the requested device backend, and a Gradus checkout containing the quantization tool. The launcher stages the Gradus driver without its main block and tests as a sibling module in a temporary Faber package. This keeps the conversion implementation in Gradus. The driver uses its package-internal API, so use the tested revision below.
+Use Python 3.9+ for the launcher, a Faber 1.41 compiler with the requested device backend, and a local checkout of the quantization encoder library. The launcher stages the conversion driver without its main block and tests as a sibling module in a temporary Faber package. This keeps the conversion implementation in that library. The driver uses its package-internal API, so use the tested revision below.
 
 ```sh
 mkdir -p .build/providers
-git clone https://github.com/faberlang/gradus.git .build/providers/gradus
-git -C .build/providers/gradus checkout --detach a7bf9cead243fedee1b3a8e8b6ec86b90b73af6a
+# Place the quantization encoder library at .build/providers/gradus
+# Tested revision: a7bf9cead243fedee1b3a8e8b6ec86b90b73af6a
 export FABER_BIN=faber-danger-zone
 ./quanta --help
 ```
@@ -27,13 +27,13 @@ An existing checkout also works via `--library-home /path/to/providers` where th
   --prompt "Explain why the sky looks blue." --steps 64 --trials 3
 ```
 
-- **quantize** accepts the conversion options alone. Choose `affine-4bit`, `affine-6bit`, `affine-8bit`, `mxfp4` or `nvfp4`. Add `--verify` for Gradus reconstruction statistics, `--keep-embeddings` or `--quantize-head` for policy changes. A file argument selects just that file. Use a folder for indexed model shards. Input staging uses hard links where possible and copies otherwise.
+- **quantize** accepts the conversion options alone. Choose `affine-4bit`, `affine-6bit`, `affine-8bit`, `mxfp4` or `nvfp4`. Add `--verify` for reconstruction statistics, `--keep-embeddings` or `--quantize-head` for policy changes. A file argument selects just that file. Use a folder for indexed model shards. Input staging uses hard links where possible and copies otherwise.
 - **benchmark** converts first and then benchmarks all outputs. Use `--raw` for prompts without a chat template. Input model folders need local architecture and tokenizer files.
 - **measure** reruns inference on an existing batch. Supply `--output`, `--backend`, `--prompt` and optional timing or interpreter flags. No Faber build or conversion is needed.
 
 ### Memory and output
 
-Gradus pads each matrix to strips of 1,048,576 elements. Host scratch allocations can accumulate during a JIT run. Quanta defaults to a budget of 48 strips per pass. A larger input is partitioned at tensor boundaries, keeping NVFP4’s single scale per matrix. One Faber process handles all model, partition and format combinations. Each pass runs in a child arena so scratch allocations can be released without restarting the compiler or the device session.
+The converter pads each matrix to strips of 1,048,576 elements. Host scratch allocations can accumulate during a JIT run. Quanta defaults to a budget of 48 strips per pass. A larger input is partitioned at tensor boundaries, keeping NVFP4’s single scale per matrix. One Faber process handles all model, partition and format combinations. Each pass runs in a child arena so scratch allocations can be released without restarting the compiler or the device session.
 
 For partitioned inputs, allow space in the temporary directory for the staged input partitions and the converted batch. Partitions are staged once and reused across formats. Set `TMPDIR` to a filesystem with enough capacity. If staging hard links are unavailable, the launcher may also need a copy of the source.
 
@@ -66,7 +66,7 @@ Rank assignment uses every Nth entry of the completed batch. These commands dist
 
 ## Check the CLI
 
-From a source checkout with the Gradus provider installed, generate a small synthetic model using a Python environment with MLX and tokenizers. Then exercise conversion and both loading paths as appropriate for the host.
+From a source checkout with the quantization encoder library installed, generate a small synthetic model using a Python environment with MLX and tokenizers. Then exercise conversion and both loading paths as appropriate for the host.
 
 ```sh
 python3 Tools/benchmark_fixture.py .build/fixtures

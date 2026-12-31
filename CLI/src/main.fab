@@ -58,7 +58,7 @@ fn arguments(list<string> args) → Batch ⇥ string {
     return batch
 }
 
-# Scope the Gradus driver's list and tensor staging to a single pass.
+# Scope the conversion driver's list and tensor staging to a single pass.
 # Only file outputs survive a successful call. The JIT and GPU session stay live.
 fn run_pass(converter.CliArgs cli) arena → void ⇥ string {
     converter.run_convert(cli)

@@ -21,7 +21,7 @@ def arguments():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     sub = parser.add_subparsers(dest="command", required=True)
     for name, summary in [
-        ("quantize", "Run only the Faber/Gradus conversion batch"),
+        ("quantize", "Run only the Faber conversion batch"),
         ("benchmark", "Convert the whole batch, then start inference"),
         ("measure", "Benchmark an existing conversion batch"),
     ]:
@@ -56,7 +56,7 @@ def arguments():
             p.add_argument(
                 "--verify",
                 action="store_true",
-                help="Request Gradus reconstruction receipts",
+                help="Request reconstruction receipts",
             )
             p.add_argument(
                 "--device",
@@ -165,7 +165,7 @@ def stage_input(file, tmp, index, benchmark):
     ):
         if (source / extra).is_file():
             members[extra] = source / extra
-    # Gradus reads the stat size of each directory entry. A symlink has
+    # The converter reads the stat size of each directory entry. A symlink has
     # the length of its link text on some Faber hosts.
     for name, path in members.items():
         try:
@@ -205,14 +205,14 @@ def convert(a, tmp):
     driver = home / "gradus/tools/quantize-safetensors/src/main.fab"
     if not driver.is_file():
         raise ValueError(
-            "Missing Gradus source. Set --library-home to the directory containing gradus/ (see README)."
+            "Missing quantization encoder library. Set --library-home to the directory containing gradus/ (see CLI.md)."
         )
     # Import the upstream, package-internal conversion API without a second main.
     package = tmp / "cli"
     shutil.copytree(ROOT / "CLI", package)
     source, marker, _ = driver.read_text().partition("\nmain {")
     if not marker or "fn run_convert(" not in source:
-        raise ValueError("Incompatible Gradus converter revision")
+        raise ValueError("Incompatible converter revision")
     (package / "src/converter.fab").write_text(source)
     sources = [
         stage_input(file, tmp, i, a.command == "benchmark")
@@ -264,7 +264,7 @@ def convert(a, tmp):
     }
     (a.output / "timing.json").write_text(json.dumps(timing, indent=2) + "\n")
     print(
-        f"Conversion batch: {elapsed:.3f} s wall, {seconds:.3f} s inside Gradus",
+        f"Conversion batch: {elapsed:.3f} s wall, {seconds:.3f} s in the conversion driver",
         flush=True,
     )
 
@@ -309,7 +309,7 @@ def finalize_batch(a, sources):
             )
         )
     if len(jobs) != len(sources) * len(a.format):
-        raise ValueError("Incomplete Gradus batch")
+        raise ValueError("Incomplete conversion batch")
     (a.output / "batch.json").write_text(json.dumps(jobs, indent=2) + "\n")
     return jobs
 

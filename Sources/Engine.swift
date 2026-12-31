@@ -50,7 +50,7 @@ final class Engine {
     }
     queue = q
     guard let url = Bundle.main.url(forResource: r.key, withExtension: "metal") else {
-      throw Problem("Missing Gradus kernels for \(r.key).")
+      throw Problem("Missing Metal kernels for \(r.key).")
     }
     let options = MTLCompileOptions()
     options.mathMode = .safe
@@ -172,7 +172,7 @@ final class Engine {
     command.waitUntilCompleted()
     if let error = command.error { throw error }
     guard fault.contents().load(as: UInt32.self) == 0 else {
-      throw Problem("Gradus reported an out-of-bounds GPU access.")
+      throw Problem("An out-of-bounds GPU access was reported.")
     }
   }
 
